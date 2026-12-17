@@ -126,7 +126,7 @@ export default function OgrenciHesaplariEkrani({ navigation, route }) {
         <Text style={s.infoTitle}>{"\u00d6\u011frenci hesap ba\u011flant\u0131s\u0131 hen\u00fcz etkin de\u011fil"}</Text>
         <Text style={s.infoText}>{"QR davetiyle \u00f6\u011frenci hesap e\u015fle\u015ftirme sistemi haz\u0131rlan\u0131yor. Sistem etkinle\u015fti\u011finde bu ekran\u0131 kullanabileceksiniz."}</Text>
       </View>
-      <TouchableOpacity style={s.primary} onPress={() => navigation.goBack()}><Text style={s.primaryText}>Geri d\u00f6n</Text></TouchableOpacity>
+      <TouchableOpacity style={s.primary} onPress={() => navigation.goBack()}><Text style={s.primaryText}>Geri dön</Text></TouchableOpacity>
     </View>
   );
   if (yukleniyor) return <ActivityIndicator style={{ flex: 1 }} size="large" color="#2E7D32"/>;

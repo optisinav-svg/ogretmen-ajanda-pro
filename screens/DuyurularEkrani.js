@@ -172,7 +172,7 @@ export default function DuyurularEkrani({ route }) {
 
   if (loading) return <View style={s.center}><ActivityIndicator size="large" color="#2E7D32"/><Text style={s.muted}>Duyurular yükleniyor…</Text></View>;
   return <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={0}>
-    <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={s.content}>
+    <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'} contentContainerStyle={s.content}>
       <View style={s.info}>
         <Text style={s.title}>Öğretmen Duyuruları</Text>
         <Text style={s.muted}>Okul → sınıf → öğrenci sırasıyla hedef seçin. Yalnızca etkin bağlantısı ve “Duyurular” izni açık öğrenciler alıcı olur.</Text>
