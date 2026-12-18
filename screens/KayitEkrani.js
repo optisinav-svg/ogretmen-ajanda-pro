@@ -4,9 +4,21 @@ import {
   StyleSheet, Alert, KeyboardAvoidingView,
   Platform, ScrollView, ActivityIndicator
 } from 'react-native';
-import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
+  signOut,
+} from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
+import { donemYiliBugun } from '../utils/donem';
+const {
+  normalizeStudentEmail,
+  normalizeStudentName,
+  studentSeasonLabel,
+  buildStudentProfile,
+} = require('../utils/studentRegistration');
 
 const buYil = new Date().getFullYear();
 const SEZONLAR = [
@@ -23,17 +35,136 @@ const BRANSLAR = [
   'Beden Eğitimi', 'Bilişim Teknolojileri', 'Diğer'
 ];
 
-export default function KayitEkrani({ navigation }) {
+export default function KayitEkrani({ navigation, route }) {
+  const rol = route?.params?.rol === 'ogrenci' ? 'ogrenci' : 'ogretmen';
+  const ogrenciKaydi = rol === 'ogrenci';
+  const mevcutHesabiTamamla = route?.params?.devamEt === true;
+  const parametreEpostasi = normalizeStudentEmail(route?.params?.eposta || '');
+  const sezonYili = donemYiliBugun();
+  const ogrenciSezonEtiketi = studentSeasonLabel(sezonYili);
+  const adimSayisi = ogrenciKaydi ? 2 : 4;
+
   const [adim, setAdim] = useState(1);
   const [sezon, setSezon] = useState('');
   const [brans, setBrans] = useState('');
   const [kullaniciAdi, setKullaniciAdi] = useState('');
-  const [eposta, setEposta] = useState('');
+  const [eposta, setEposta] = useState(parametreEpostasi);
   const [sifre, setSifre] = useState('');
   const [sifreTekrar, setSifreTekrar] = useState('');
   const [yukleniyor, setYukleniyor] = useState(false);
 
-  const kayitOl = async () => {
+  const mevcutOgrenciHesabiniTamamla = async (e, parola) => {
+    if (mevcutHesabiTamamla) {
+      const user = auth.currentUser;
+      if (!user) {
+        throw new Error('Oturum doğrulaması sona ermiş. Giriş ekranından yeniden giriş yapın.');
+      }
+      const oturumEpostasi = normalizeStudentEmail(user.email || '');
+      if (!oturumEpostasi || oturumEpostasi !== e) {
+        throw new Error('Açık oturumun e-posta adresi kayıt ekranındaki adresle eşleşmiyor. Güvenlik için kayıt durduruldu.');
+      }
+      return user;
+    }
+
+    try {
+      const sonuc = await createUserWithEmailAndPassword(auth, e, parola);
+      return sonuc.user;
+    } catch (kayitHatasi) {
+      if (kayitHatasi?.code !== 'auth/email-already-in-use') throw kayitHatasi;
+
+      try {
+        const sonuc = await signInWithEmailAndPassword(auth, e, parola);
+        return sonuc.user;
+      } catch (girisHatasi) {
+        if (
+          girisHatasi?.code === 'auth/invalid-credential' ||
+          girisHatasi?.code === 'auth/wrong-password' ||
+          girisHatasi?.code === 'auth/user-not-found'
+        ) {
+          throw new Error('Bu e-posta için bir Firebase hesabı var, ancak girilen parola bu hesapla eşleşmedi. Giriş ekranındaki “Şifremi unuttum” seçeneğini kullanın. Hesap silinmedi.');
+        }
+        throw girisHatasi;
+      }
+    }
+  };
+
+  const ogrenciKaydiniTamamla = async () => {
+    const adSoyad = normalizeStudentName(kullaniciAdi);
+    const temizEposta = normalizeStudentEmail(eposta);
+    if (adSoyad.length < 2 || adSoyad.length > 80) {
+      Alert.alert('Ad ve soyad gerekli', 'Ad ve soyad 2 ile 80 karakter arasında olmalıdır.');
+      return;
+    }
+    if (!temizEposta) {
+      Alert.alert('E-posta gerekli', 'Lütfen e-posta adresinizi yazın.');
+      return;
+    }
+    if (!mevcutHesabiTamamla && (!sifre || !sifreTekrar)) {
+      Alert.alert('Parola gerekli', 'Lütfen parolanızı iki alana da yazın.');
+      return;
+    }
+    if (!mevcutHesabiTamamla && sifre !== sifreTekrar) {
+      Alert.alert('Parolalar eşleşmiyor', 'İki parola alanındaki yazıları kontrol edin.');
+      return;
+    }
+    if (!mevcutHesabiTamamla && sifre.length < 6) {
+      Alert.alert('Parola kısa', 'Parola en az 6 karakter olmalıdır.');
+      return;
+    }
+
+    setYukleniyor(true);
+    try {
+      const user = await mevcutOgrenciHesabiniTamamla(temizEposta, sifre);
+      const profilRef = doc(db, 'kullanicilar', user.uid);
+      const profilSnap = await getDoc(profilRef);
+
+      if (profilSnap.exists()) {
+        if (profilSnap.get('rol') === 'ogrenci') {
+          navigation.replace('OgrenciAnaSayfa');
+          return;
+        }
+        await signOut(auth);
+        Alert.alert(
+          'Bu e-posta başka bir hesapta kayıtlı',
+          'Mevcut kullanıcı profiline dokunmadım. Hesap türü farklı olduğu için öğrenci profili oluşturulmadı. Giriş ekranına dönüp kayıtlı hesabınızı kullanın.'
+        );
+        return;
+      }
+
+      const profil = buildStudentProfile({
+        name: adSoyad,
+        email: user.email || temizEposta,
+        createdAt: user.metadata?.creationTime || new Date().toISOString(),
+      });
+      await setDoc(profilRef, profil);
+      try {
+        await updateProfile(user, { displayName: adSoyad });
+      } catch (_) {
+        // Auth displayName is supplemental; the Firestore profile is the source of truth.
+      }
+      navigation.replace('OgrenciAnaSayfa');
+    } catch (hata) {
+      let mesaj = 'Öğrenci profili tamamlanamadı. Hiçbir hesap silinmedi.';
+      if (hata?.message?.includes('Şifremi unuttum')) {
+        mesaj = hata.message;
+      } else if (hata?.code === 'auth/invalid-email') {
+        mesaj = 'Geçerli bir e-posta adresi yazın.';
+      } else if (hata?.code === 'auth/weak-password') {
+        mesaj = 'Parola en az 6 karakter olmalıdır.';
+      } else if (hata?.code === 'auth/network-request-failed') {
+        mesaj = 'İnternet bağlantısı kurulamadı. Firebase hesabı oluştuysa silinmez; bağlantı düzeldikten sonra giriş ekranından aynı hesapla devam edin.';
+      } else if (hata?.code === 'permission-denied' || hata?.code === 'firestore/permission-denied') {
+        mesaj = 'Firebase hesabı oluşmuş olabilir, ancak öğrenci profili güvenlik kuralı tarafından kaydedilmedi. Hesap silinmedi. Yeni e-posta ile tekrar kayıt açmayın; giriş ekranından aynı hesapla giriş yapıp “Öğrenci” seçeneğiyle eksik profili tamamlayın.';
+      } else if (hata?.message?.includes('Oturum doğrulaması') || hata?.message?.includes('Açık oturumun')) {
+        mesaj = hata.message;
+      }
+      Alert.alert('Kayıt tamamlanamadı', mesaj);
+    } finally {
+      setYukleniyor(false);
+    }
+  };
+
+  const ogretmenKaydiOlustur = async () => {
     if (!eposta || !sifre || !sifreTekrar) {
       Alert.alert('Hata', 'Lütfen tüm alanları doldurun.');
       return;
@@ -46,21 +177,30 @@ export default function KayitEkrani({ navigation }) {
       Alert.alert('Hata', 'Şifre en az 6 karakter olmalıdır.');
       return;
     }
+
     setYukleniyor(true);
     try {
-      const sonuc = await createUserWithEmailAndPassword(auth, eposta, sifre);
-      await updateProfile(sonuc.user, { displayName: kullaniciAdi });
+      const temizEposta = normalizeStudentEmail(eposta);
+      const adSoyad = normalizeStudentName(kullaniciAdi);
+      const sonuc = await createUserWithEmailAndPassword(auth, temizEposta, sifre);
+      await updateProfile(sonuc.user, { displayName: adSoyad });
       await setDoc(doc(db, 'kullanicilar', sonuc.user.uid), {
-        kullaniciAdi,
+        kullaniciAdi: adSoyad,
         brans,
         sezon,
-        eposta,
+        rol: 'ogretmen',
+        eposta: temizEposta,
         olusturulmaTarihi: new Date().toISOString(),
       });
+      Alert.alert('Kayıt tamamlandı', 'Öğretmen hesabı oluşturuldu. Giriş ekranından devam edebilirsiniz.');
+      navigation.replace('Giris');
     } catch (hata) {
       let mesaj = 'Kayıt oluşturulamadı.';
       if (hata.code === 'auth/email-already-in-use') mesaj = 'Bu e-posta zaten kayıtlı.';
       else if (hata.code === 'auth/invalid-email') mesaj = 'Geçersiz e-posta adresi.';
+      else if (hata.code === 'permission-denied' || hata.code === 'firestore/permission-denied') {
+        mesaj = 'Öğretmen profili kaydedilemedi. Mevcut Firebase kuralı öğretmen hesaplarında doğrulanmış e-posta istiyor; bu işlem doğrulama e-postası göndermedi. Firebase hesabı silinmedi.';
+      }
       Alert.alert('Kayıt Hatası', mesaj);
     } finally {
       setYukleniyor(false);
@@ -68,31 +208,64 @@ export default function KayitEkrani({ navigation }) {
   };
 
   const sonrakiAdim = () => {
+    if (ogrenciKaydi) {
+      const adSoyad = normalizeStudentName(kullaniciAdi);
+      if (adSoyad.length < 2 || adSoyad.length > 80) {
+        Alert.alert('Ad ve soyad gerekli', 'Ad ve soyad 2 ile 80 karakter arasında olmalıdır.');
+        return;
+      }
+      setKullaniciAdi(adSoyad);
+      setAdim(2);
+      return;
+    }
+
     if (adim === 1 && !sezon) { Alert.alert('Hata', 'Lütfen bir eğitim sezonu seçin.'); return; }
     if (adim === 2 && !brans) { Alert.alert('Hata', 'Lütfen branşınızı seçin.'); return; }
     if (adim === 3 && !kullaniciAdi) { Alert.alert('Hata', 'Lütfen kullanıcı adı girin.'); return; }
     setAdim(adim + 1);
   };
 
+  const kayitOl = () => ogrenciKaydi ? ogrenciKaydiniTamamla() : ogretmenKaydiOlustur();
+
   return (
     <KeyboardAvoidingView
       style={styles.kapsayici}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
-      <ScrollView contentContainerStyle={styles.icerik}>
+      <ScrollView contentContainerStyle={styles.icerik} keyboardShouldPersistTaps="handled">
         <View style={styles.baslik}>
           <Text style={styles.emoji}>📚</Text>
-          <Text style={styles.baslikMetni}>Kayıt Ol</Text>
-          <Text style={styles.altBaslik}>Adım {adim} / 4</Text>
+          <Text style={styles.baslikMetni}>{ogrenciKaydi ? 'Öğrenci Kaydı' : 'Öğretmen Kaydı'}</Text>
+          <Text style={styles.altBaslik}>Adım {adim} / {adimSayisi}</Text>
           <View style={styles.adimlar}>
-            {[1,2,3,4].map(i => (
+            {Array.from({ length: adimSayisi }, (_, i) => i + 1).map(i => (
               <View key={i} style={[styles.adimNokta, adim >= i && styles.adimAktif]} />
             ))}
           </View>
         </View>
 
         <View style={styles.form}>
-          {adim === 1 && (
+          {ogrenciKaydi && adim === 1 && (
+            <>
+              <Text style={styles.soru}>Adınız ve soyadınız nedir?</Text>
+              <TextInput
+                style={styles.girdi}
+                placeholder="Adınız Soyadınız"
+                value={kullaniciAdi}
+                onChangeText={setKullaniciAdi}
+                autoCapitalize="words"
+                autoCorrect={false}
+                maxLength={80}
+                editable={!yukleniyor}
+              />
+              <View style={styles.donemBilgisi}>
+                <Text style={styles.donemBaslik}>Kayıt dönemi</Text>
+                <Text style={styles.donemMetni}>{ogrenciSezonEtiketi} Eğitim-Öğretim Yılı</Text>
+              </View>
+            </>
+          )}
+
+          {!ogrenciKaydi && adim === 1 && (
             <>
               <Text style={styles.soru}>Eğitim-öğretim sezonunu seçin:</Text>
               {SEZONLAR.map(s => (
@@ -109,7 +282,7 @@ export default function KayitEkrani({ navigation }) {
             </>
           )}
 
-          {adim === 2 && (
+          {!ogrenciKaydi && adim === 2 && (
             <>
               <Text style={styles.soru}>Branşınızı seçin:</Text>
               <View style={styles.bransGrid}>
@@ -128,7 +301,7 @@ export default function KayitEkrani({ navigation }) {
             </>
           )}
 
-          {adim === 3 && (
+          {!ogrenciKaydi && adim === 3 && (
             <>
               <Text style={styles.soru}>Kullanıcı adınız nedir?</Text>
               <TextInput
@@ -141,7 +314,58 @@ export default function KayitEkrani({ navigation }) {
             </>
           )}
 
-          {adim === 4 && (
+          {ogrenciKaydi && adim === 2 && (
+            <>
+              <Text style={styles.soru}>{mevcutHesabiTamamla ? 'Öğrenci profilinizi tamamlayın' : 'E-posta ve parolanızı belirleyin:'}</Text>
+              {mevcutHesabiTamamla ? (
+                <View style={styles.epostaKilidi}>
+                  <Text style={styles.etiket}>Giriş yapılan e-posta</Text>
+                  <Text style={styles.epostaMetni}>{parametreEpostasi}</Text>
+                  <Text style={styles.kucukAciklama}>Bu e-posta ile giriş yaptığınız için parola yeniden istenmiyor.</Text>
+                </View>
+              ) : (
+                <>
+                  <Text style={styles.etiket}>E-posta</Text>
+                  <TextInput
+                    style={styles.girdi}
+                    placeholder="ornek@mail.com"
+                    value={eposta}
+                    onChangeText={setEposta}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="email"
+                    editable={!yukleniyor}
+                  />
+                  <Text style={styles.etiket}>Parola</Text>
+                  <TextInput
+                    style={styles.girdi}
+                    placeholder="En az 6 karakter"
+                    value={sifre}
+                    onChangeText={setSifre}
+                    secureTextEntry={false}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!yukleniyor}
+                  />
+                  <Text style={styles.etiket}>Parola tekrarı</Text>
+                  <TextInput
+                    style={styles.girdi}
+                    placeholder="Parolanızı tekrar yazın"
+                    value={sifreTekrar}
+                    onChangeText={setSifreTekrar}
+                    secureTextEntry={false}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!yukleniyor}
+                  />
+                  <Text style={styles.kucukAciklama}>Parolanız yazarken görünür; kayıt sırasında e-posta doğrulaması istenmez.</Text>
+                </>
+              )}
+            </>
+          )}
+
+          {!ogrenciKaydi && adim === 4 && (
             <>
               <Text style={styles.soru}>Hesap bilgilerinizi girin:</Text>
               <Text style={styles.etiket}>E-posta</Text>
@@ -173,8 +397,8 @@ export default function KayitEkrani({ navigation }) {
             </>
           )}
 
-          {adim < 4 ? (
-            <TouchableOpacity style={styles.buton} onPress={sonrakiAdim}>
+          {adim < adimSayisi ? (
+            <TouchableOpacity style={styles.buton} onPress={sonrakiAdim} disabled={yukleniyor}>
               <Text style={styles.butonMetni}>İleri →</Text>
             </TouchableOpacity>
           ) : (
@@ -186,13 +410,13 @@ export default function KayitEkrani({ navigation }) {
               {yukleniyor ? (
                 <ActivityIndicator color="#fff" />
               ) : (
-                <Text style={styles.butonMetni}>Kayıt Ol ✓</Text>
+                <Text style={styles.butonMetni}>{mevcutHesabiTamamla ? 'Profili Tamamla ✓' : 'Kayıt Ol ✓'}</Text>
               )}
             </TouchableOpacity>
           )}
 
           {adim > 1 && (
-            <TouchableOpacity style={styles.geriLink} onPress={() => setAdim(adim - 1)}>
+            <TouchableOpacity style={styles.geriLink} onPress={() => setAdim(adim - 1)} disabled={yukleniyor}>
               <Text style={styles.geriMetni}>← Geri</Text>
             </TouchableOpacity>
           )}
@@ -200,6 +424,7 @@ export default function KayitEkrani({ navigation }) {
           <TouchableOpacity
             style={styles.girisLink}
             onPress={() => navigation.navigate('Giris')}
+            disabled={yukleniyor}
           >
             <Text style={styles.girisMetni}>
               Zaten hesabınız var mı? <Text style={styles.girisVurgu}>Giriş Yapın</Text>
@@ -228,10 +453,16 @@ const styles = StyleSheet.create({
   secimMetni: { fontSize: 15, color: '#333', textAlign: 'center' },
   secimMetniAktif: { color: '#fff', fontWeight: 'bold' },
   bransGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  bransButon: { borderWidth: 1, borderColor: '#C8E6C9', borderRadius: 8, padding: 10, marginBottom: 4 },
+  bransButon: { borderWidth: 1, borderColor: '#C8E6C8', borderRadius: 8, padding: 10, marginBottom: 4 },
   bransMetni: { fontSize: 13, color: '#333' },
   etiket: { fontSize: 14, fontWeight: '600', color: '#2E7D32', marginBottom: 6, marginTop: 12 },
-  girdi: { borderWidth: 1, borderColor: '#C8E6C9', borderRadius: 10, padding: 12, fontSize: 16, backgroundColor: '#F9FBE7' },
+  girdi: { borderWidth: 1, borderColor: '#C8E6C8', borderRadius: 10, padding: 12, fontSize: 16, backgroundColor: '#F9FBE7' },
+  donemBilgisi: { marginTop: 16, padding: 12, borderRadius: 10, backgroundColor: '#E8F5E9', borderWidth: 1, borderColor: '#C8E6C8' },
+  donemBaslik: { fontSize: 12, color: '#558B2F', fontWeight: '600' },
+  donemMetni: { marginTop: 4, fontSize: 15, color: '#1B5E20', fontWeight: '700' },
+  epostaKilidi: { marginTop: 4, padding: 12, borderRadius: 10, backgroundColor: '#F9FBE7', borderWidth: 1, borderColor: '#C8E6C8' },
+  epostaMetni: { fontSize: 16, color: '#1B5E20', fontWeight: '600' },
+  kucukAciklama: { marginTop: 8, fontSize: 12, color: '#607D8B', lineHeight: 18 },
   buton: { backgroundColor: '#2E7D32', borderRadius: 10, padding: 16, alignItems: 'center', marginTop: 24 },
   butonDevre: { backgroundColor: '#81C784' },
   butonMetni: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
