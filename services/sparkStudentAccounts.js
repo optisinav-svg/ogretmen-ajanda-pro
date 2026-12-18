@@ -1,4 +1,5 @@
 import * as Crypto from 'expo-crypto';
+import { getIdToken, reload } from 'firebase/auth';
 import {
   collection, doc, getDoc, getDocs, query, where, setDoc, updateDoc,
   runTransaction, writeBatch, serverTimestamp, Timestamp,
@@ -83,7 +84,11 @@ export async function createStudentPairingCode(studentRecord) {
 
 export async function submitStudentPairingRequest(codeValue, displayNameValue) {
   const user = auth.currentUser;
-  const studentUid = currentUid();
+  if (!user) throw new Error('Oturum açmanız gerekiyor.');
+  await reload(user);
+  await getIdToken(user, true);
+  if (!user.emailVerified) throw new Error('QR ile eşleşmeden önce e-posta adresinizi doğrulayın.');
+  const studentUid = user.uid;
   const code = String(codeValue || '').trim().toUpperCase();
   if (!/^[A-F0-9]{16}$/.test(code)) throw new Error('16 karakterli eşleştirme kodunu kontrol edin.');
   const displayName = String(displayNameValue || user.displayName || '').normalize('NFKC').trim();
@@ -106,24 +111,16 @@ export async function submitStudentPairingRequest(codeValue, displayNameValue) {
     }
     const profileSnap = await transaction.get(profileRef);
     if (!codeSnap.exists()) throw new Error('Eşleştirme kodu geçersiz veya bulunamadı.');
+    if (!profileSnap.exists()) throw new Error('Önce e-posta doğrulamasını tamamlayıp öğrenci profilinizi oluşturun. QR eşleşmesi daha sonra yapılabilir.');
+    if (profileSnap.get('rol') !== 'ogrenci') throw new Error('Bu hesap öğrenci hesabı olarak tanımlanmamış.');
+    if (normalizeEmail(profileSnap.get('eposta')) !== email) throw new Error('Öğrenci profilindeki e-posta doğrulanmış hesap e-postasıyla eşleşmiyor.');
+
     const invite = codeSnap.data();
     if (invite.kullanildi || !invite.sonaErme || invite.sonaErme.toMillis() <= Date.now()) {
       throw new Error('Eşleştirme kodunun süresi dolmuş veya daha önce kullanılmış.');
     }
-    if (profileSnap.exists()) {
-      if (profileSnap.get('rol') !== 'ogrenci') throw new Error('Bu hesap öğrenci hesabı olarak tanımlanmamış.');
-      if (existingName !== invite.ogrenciAdSoyad) {
-        transaction.update(profileRef, { kullaniciAdi: invite.ogrenciAdSoyad });
-      }
-    } else {
-      transaction.set(profileRef, {
-        rol: 'ogrenci',
-        eposta: email,
-        kullaniciAdi: invite.ogrenciAdSoyad || displayName,
-        ilkEslesmeTalepId: requestRef.id,
-        olusturulmaTarihi: new Date().toISOString(),
-      });
-    }
+    const accountName = String(profileSnap.get('kullaniciAdi') || displayName).normalize('NFKC').trim();
+    if (accountName.length < 2 || accountName.length > 80) throw new Error('Öğrenci profili için geçerli ad ve soyad bulunamadı.');
     transaction.set(requestRef, {
       uid: invite.ogretmenUid,
       ogretmenUid: invite.ogretmenUid,
@@ -137,7 +134,7 @@ export async function submitStudentPairingRequest(codeValue, displayNameValue) {
       ders: invite.ders || '',
       ogretmenHesapAdi: invite.ogretmenHesapAdi || '',
       ogrenciAdSoyad: invite.ogrenciAdSoyad || displayName,
-      ogrenciHesapAdi: invite.ogrenciAdSoyad || displayName,
+      ogrenciHesapAdi: accountName,
       ogrenciEposta: email,
       kodId: codeHash,
       durum: 'bekliyor',

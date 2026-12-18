@@ -648,18 +648,94 @@ test('Öğretmen profili oluşturma kuralları branş ve sezon biçimini doğrul
   await assertSucceeds(setDoc(ref, base));
 });
 
-test('Unverified student can create own profile without pairing request', async () => {
-  const db = testEnv.authenticatedContext('student-unverified', {
-    email: 'student-unverified@example.com',
-    email_verified: false,
+test('Verified student can create own profile without pairing request', async () => {
+  const db = testEnv.authenticatedContext('student-verified', {
+    email: 'student-verified@example.com',
+    email_verified: true,
   }).firestore();
 
-  await assertSucceeds(setDoc(doc(db, 'kullanicilar', 'student-unverified'), {
+  await assertSucceeds(setDoc(doc(db, 'kullanicilar', 'student-verified'), {
     kullaniciAdi: 'Yeni Ogrenci',
-    eposta: 'student-unverified@example.com',
+    eposta: 'student-verified@example.com',
     rol: 'ogrenci',
     olusturulmaTarihi: new Date().toISOString(),
   }));
+});
+
+test('Unverified student cannot create own profile before email verification', async () => {
+  const db = testEnv.authenticatedContext('student-pending-verification', {
+    email: 'student-pending@example.com',
+    email_verified: false,
+  }).firestore();
+
+  await assertFails(setDoc(doc(db, 'kullanicilar', 'student-pending-verification'), {
+    kullaniciAdi: 'Yeni Ogrenci',
+    eposta: 'student-pending@example.com',
+    rol: 'ogrenci',
+    olusturulmaTarihi: new Date().toISOString(),
+  }));
+});
+
+test('QR pairing request requires a verified email and an existing student profile', async () => {
+  const codeId = 'A'.repeat(64);
+  const studentUid = 'student-pairing-verified';
+  const email = 'student-new@example.com';
+  const requestData = {
+    uid: 'teacher-a',
+    ogretmenUid: 'teacher-a',
+    ogrenciUid: studentUid,
+    ogrenciKayitId: 'student-a',
+    sinifId: 'class-a',
+    donemYili: 2026,
+    ogrenciEposta: email,
+    ogrenciHesapAdi: 'Verified Student',
+    kodId: codeId,
+    durum: 'bekliyor',
+  };
+
+  await testEnv.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'kullanicilar', studentUid), {
+      kullaniciAdi: 'Verified Student',
+      eposta: email,
+      rol: 'ogrenci',
+    });
+    await setDoc(doc(db, 'ogrenciEslesmeKodlari', codeId), {
+      uid: 'teacher-a',
+      ogretmenUid: 'teacher-a',
+      ogrenciKayitId: 'student-a',
+      eposta: email,
+      sinifId: 'class-a',
+      sinifAd: '9-A',
+      okulAd: 'A Okulu',
+      donemYili: 2026,
+      kademe: '9',
+      ders: 'Coğrafya',
+      kullanildi: false,
+      sonaErme: new Date(Date.now() + 60 * 60 * 1000),
+    });
+  });
+
+  const unverifiedDb = testEnv.authenticatedContext(studentUid, {
+    email,
+    email_verified: false,
+  }).firestore();
+  await assertFails(setDoc(doc(unverifiedDb, 'ogrenciEslesmeTalepleri', 'request-unverified'), requestData));
+
+  const missingProfileDb = testEnv.authenticatedContext('student-without-profile', {
+    email,
+    email_verified: true,
+  }).firestore();
+  await assertFails(setDoc(doc(missingProfileDb, 'ogrenciEslesmeTalepleri', 'request-without-profile'), {
+    ...requestData,
+    ogrenciUid: 'student-without-profile',
+  }));
+
+  const verifiedDb = testEnv.authenticatedContext(studentUid, {
+    email,
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(setDoc(doc(verifiedDb, 'ogrenciEslesmeTalepleri', 'request-verified'), requestData));
 });
 
 test('Student profile cannot contain teacher fields or legacy pairing field', async () => {
@@ -681,7 +757,7 @@ test('Student profile cannot contain teacher fields or legacy pairing field', as
   for (const item of cases) {
     const db = testEnv.authenticatedContext(item.uid, {
       email: `${item.uid}@example.com`,
-      email_verified: false,
+      email_verified: true,
     }).firestore();
 
     await assertFails(setDoc(doc(db, 'kullanicilar', item.uid), {
@@ -697,7 +773,7 @@ test('Student profile cannot contain teacher fields or legacy pairing field', as
 test('Student cannot create a profile with an email different from its Auth email', async () => {
   const db = testEnv.authenticatedContext('student-email-mismatch', {
     email: 'actual@example.com',
-    email_verified: false,
+    email_verified: true,
   }).firestore();
 
   await assertFails(setDoc(doc(db, 'kullanicilar', 'student-email-mismatch'), {

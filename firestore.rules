@@ -359,6 +359,7 @@ service cloud.firestore {
         && invite.ogrenciKayitId == requestData.ogrenciKayitId
         && invite.sinifId == requestData.sinifId
         && invite.donemYili == requestData.donemYili
+        && invite.eposta == request.auth.token.email.lower().trim()
         && exists(studentPath)
         && get(studentPath).data.uid == invite.ogretmenUid
         && get(studentPath).data.sinifId == invite.sinifId
@@ -372,14 +373,17 @@ service cloud.firestore {
     function validStudentPairingRequest(data) {
       let profileAfter = getAfter(profilePath(request.auth.uid)).data;
       return signedIn()
+        && request.auth.token.email_verified == true
         && data.ogrenciUid == request.auth.uid
         && data.uid == data.ogretmenUid
         && isEditablePeriod(data.donemYili)
         && data.durum == 'bekliyor'
+        && data.ogrenciEposta == request.auth.token.email.lower().trim()
         && data.kodId is string
         && validPairingInvite(data.kodId, data)
         && profileAfter.rol == 'ogrenci'
-        && profileAfter.eposta == request.auth.token.email.lower().trim();
+        && profileAfter.eposta == request.auth.token.email.lower().trim()
+        && profileAfter.kullaniciAdi == data.ogrenciHesapAdi;
     }
 
     function createsOwnUserProfile(userId) {
@@ -387,6 +391,7 @@ service cloud.firestore {
   return signedIn()
     && request.auth.uid == userId
     && request.auth.token.email is string
+    && request.auth.token.email_verified == true
     && data.eposta == request.auth.token.email.lower().trim()
     && data.kullaniciAdi is string
     && data.kullaniciAdi.size() >= 2
@@ -402,7 +407,6 @@ service cloud.firestore {
     && (
       (
         data.rol == 'ogretmen'
-        && request.auth.token.email_verified == true
         && data.brans is string
         && data.brans.size() > 0
         && data.brans.size() <= 50

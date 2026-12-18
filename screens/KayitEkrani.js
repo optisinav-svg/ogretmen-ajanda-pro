@@ -9,6 +9,9 @@ import {
   signInWithEmailAndPassword,
   updateProfile,
   signOut,
+  sendEmailVerification,
+  reload,
+  getIdToken,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
@@ -43,15 +46,18 @@ export default function KayitEkrani({ navigation, route }) {
   const sezonYili = donemYiliBugun();
   const ogrenciSezonEtiketi = studentSeasonLabel(sezonYili);
   const adimSayisi = ogrenciKaydi ? 2 : 4;
+  const parametreAdSoyad = normalizeStudentName(route?.params?.adSoyad || auth.currentUser?.displayName || '');
 
   const [adim, setAdim] = useState(1);
   const [sezon, setSezon] = useState('');
   const [brans, setBrans] = useState('');
-  const [kullaniciAdi, setKullaniciAdi] = useState('');
+  const [kullaniciAdi, setKullaniciAdi] = useState(parametreAdSoyad);
   const [eposta, setEposta] = useState(parametreEpostasi);
   const [sifre, setSifre] = useState('');
   const [sifreTekrar, setSifreTekrar] = useState('');
   const [yukleniyor, setYukleniyor] = useState(false);
+  const [dogrulamaBekliyor, setDogrulamaBekliyor] = useState(false);
+  const [dogrulamaEpostasi, setDogrulamaEpostasi] = useState(parametreEpostasi);
 
   const mevcutOgrenciHesabiniTamamla = async (e, parola) => {
     if (mevcutHesabiTamamla) {
@@ -88,6 +94,76 @@ export default function KayitEkrani({ navigation, route }) {
     }
   };
 
+  const dogrulanmisOgrenciProfiliniOlustur = async (user, nameValue) => {
+    await reload(user);
+    if (!user.emailVerified) {
+      throw new Error('E-posta henüz doğrulanmamış. Gelen kutusu ve spam klasörünü kontrol edin.');
+    }
+    await getIdToken(user, true);
+
+    const profilRef = doc(db, 'kullanicilar', user.uid);
+    const profilSnap = await getDoc(profilRef);
+    if (profilSnap.exists()) {
+      if (profilSnap.get('rol') === 'ogrenci') {
+        setDogrulamaBekliyor(false);
+        navigation.replace('OgrenciAnaSayfa');
+        return;
+      }
+      await signOut(auth);
+      setDogrulamaBekliyor(false);
+      Alert.alert(
+        'Bu e-posta başka bir hesapta kayıtlı',
+        'Mevcut kullanıcı profiline dokunmadım. Hesap türü farklı olduğu için öğrenci profili oluşturulmadı. Giriş ekranından kayıtlı hesabınızı kullanın.'
+      );
+      return;
+    }
+
+    const adSoyad = normalizeStudentName(nameValue || user.displayName || '');
+    const profil = buildStudentProfile({
+      name: adSoyad,
+      email: user.email || dogrulamaEpostasi || eposta,
+      createdAt: user.metadata?.creationTime || new Date().toISOString(),
+    });
+    await setDoc(profilRef, profil);
+    setDogrulamaBekliyor(false);
+    navigation.replace('OgrenciAnaSayfa');
+  };
+
+  const ogrenciDogrulamasiniBaslat = async (user, adSoyad) => {
+    const profilSnap = await getDoc(doc(db, 'kullanicilar', user.uid));
+    if (profilSnap.exists()) {
+      if (profilSnap.get('rol') !== 'ogrenci') {
+        await signOut(auth);
+        Alert.alert(
+          'Bu e-posta başka bir hesapta kayıtlı',
+          'Mevcut kullanıcı profiline dokunmadım. Hesap türü farklı olduğu için öğrenci profili oluşturulmadı. Giriş ekranından kayıtlı hesabınızı kullanın.'
+        );
+        return;
+      }
+      await reload(user);
+      setDogrulamaEpostasi(normalizeStudentEmail(user.email || eposta));
+      if (user.emailVerified) {
+        await getIdToken(user, true);
+        navigation.replace('OgrenciAnaSayfa');
+        return;
+      }
+      await sendEmailVerification(user);
+      setDogrulamaBekliyor(true);
+      return;
+    }
+
+    await updateProfile(user, { displayName: adSoyad });
+    await reload(user);
+    setDogrulamaEpostasi(normalizeStudentEmail(user.email || eposta));
+    if (user.emailVerified) {
+      await getIdToken(user, true);
+      await dogrulanmisOgrenciProfiliniOlustur(user, adSoyad);
+      return;
+    }
+    await sendEmailVerification(user);
+    setDogrulamaBekliyor(true);
+  };
+
   const ogrenciKaydiniTamamla = async () => {
     const adSoyad = normalizeStudentName(kullaniciAdi);
     const temizEposta = normalizeStudentEmail(eposta);
@@ -115,53 +191,80 @@ export default function KayitEkrani({ navigation, route }) {
     setYukleniyor(true);
     try {
       const user = await mevcutOgrenciHesabiniTamamla(temizEposta, sifre);
-      const profilRef = doc(db, 'kullanicilar', user.uid);
-      const profilSnap = await getDoc(profilRef);
-
-      if (profilSnap.exists()) {
-        if (profilSnap.get('rol') === 'ogrenci') {
-          navigation.replace('OgrenciAnaSayfa');
-          return;
-        }
-        await signOut(auth);
-        Alert.alert(
-          'Bu e-posta başka bir hesapta kayıtlı',
-          'Mevcut kullanıcı profiline dokunmadım. Hesap türü farklı olduğu için öğrenci profili oluşturulmadı. Giriş ekranına dönüp kayıtlı hesabınızı kullanın.'
-        );
-        return;
-      }
-
-      const profil = buildStudentProfile({
-        name: adSoyad,
-        email: user.email || temizEposta,
-        createdAt: user.metadata?.creationTime || new Date().toISOString(),
-      });
-      await setDoc(profilRef, profil);
-      try {
-        await updateProfile(user, { displayName: adSoyad });
-      } catch (_) {
-        // Auth displayName is supplemental; the Firestore profile is the source of truth.
-      }
-      navigation.replace('OgrenciAnaSayfa');
+      await ogrenciDogrulamasiniBaslat(user, adSoyad);
     } catch (hata) {
-      let mesaj = 'Öğrenci profili tamamlanamadı. Hiçbir hesap silinmedi.';
+      let mesaj = 'Öğrenci kaydı tamamlanamadı. Firebase hesabı silinmedi; aynı e-posta ve parola ile devam edin.';
       if (hata?.message?.includes('Şifremi unuttum')) {
         mesaj = hata.message;
       } else if (hata?.code === 'auth/invalid-email') {
         mesaj = 'Geçerli bir e-posta adresi yazın.';
       } else if (hata?.code === 'auth/weak-password') {
         mesaj = 'Parola en az 6 karakter olmalıdır.';
+      } else if (hata?.code === 'auth/too-many-requests') {
+        mesaj = 'Kısa sürede çok fazla doğrulama isteği gönderildi. Bir süre bekleyip aynı hesapla yeniden deneyin.';
       } else if (hata?.code === 'auth/network-request-failed') {
         mesaj = 'İnternet bağlantısı kurulamadı. Firebase hesabı oluştuysa silinmez; bağlantı düzeldikten sonra giriş ekranından aynı hesapla devam edin.';
       } else if (hata?.code === 'permission-denied' || hata?.code === 'firestore/permission-denied') {
-        mesaj = 'Firebase hesabı oluşmuş olabilir, ancak öğrenci profili güvenlik kuralı tarafından kaydedilmedi. Hesap silinmedi. Yeni e-posta ile tekrar kayıt açmayın; giriş ekranından aynı hesapla giriş yapıp “Öğrenci” seçeneğiyle eksik profili tamamlayın.';
+        mesaj = 'E-posta doğrulanmış olsa da öğrenci profili güvenlik kuralı nedeniyle kaydedilemedi. Hesap silinmedi. Yeni e-posta ile tekrar kayıt açmayın; aynı hesapla giriş yapıp profili tamamlayın.';
       } else if (hata?.message?.includes('Oturum doğrulaması') || hata?.message?.includes('Açık oturumun')) {
+        mesaj = hata.message;
+      } else if (hata?.message?.includes('E-posta henüz doğrulanmamış')) {
         mesaj = hata.message;
       }
       Alert.alert('Kayıt tamamlanamadı', mesaj);
     } finally {
       setYukleniyor(false);
     }
+  };
+
+  const dogrulamayiKontrolEt = async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      Alert.alert('Oturum bulunamadı', 'Giriş ekranına dönüp aynı e-posta ve parola ile giriş yapın.');
+      navigation.replace('Giris');
+      return;
+    }
+    setYukleniyor(true);
+    try {
+      await dogrulanmisOgrenciProfiliniOlustur(user, kullaniciAdi || user.displayName);
+    } catch (hata) {
+      Alert.alert('Doğrulama kontrol edilemedi', hata?.message || 'İnternet bağlantınızı kontrol edip tekrar deneyin.');
+    } finally {
+      setYukleniyor(false);
+    }
+  };
+
+  const dogrulamaEpostasiniYenidenGonder = async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      Alert.alert('Oturum bulunamadı', 'Giriş ekranına dönüp aynı e-posta ve parola ile giriş yapın.');
+      navigation.replace('Giris');
+      return;
+    }
+    setYukleniyor(true);
+    try {
+      await reload(user);
+      if (user.emailVerified) {
+        await getIdToken(user, true);
+        await dogrulanmisOgrenciProfiliniOlustur(user, kullaniciAdi || user.displayName);
+      } else {
+        await sendEmailVerification(user);
+        Alert.alert('E-posta gönderildi', 'Yeni doğrulama bağlantısı e-posta adresinize gönderildi. Gelen kutusu ve spam klasörünü kontrol edin.');
+      }
+    } catch (hata) {
+      const mesaj = hata?.code === 'auth/too-many-requests'
+        ? 'Kısa sürede çok fazla e-posta istendi. Lütfen biraz bekleyip yeniden deneyin.'
+        : hata?.message || 'Doğrulama e-postası gönderilemedi.';
+      Alert.alert('İşlem tamamlanamadı', mesaj);
+    } finally {
+      setYukleniyor(false);
+    }
+  };
+
+  const girisEkraninaDon = async () => {
+    setYukleniyor(true);
+    try { await signOut(auth); } catch (_) {}
+    navigation.replace('Giris');
   };
 
   const ogretmenKaydiOlustur = async () => {
@@ -226,6 +329,39 @@ export default function KayitEkrani({ navigation, route }) {
   };
 
   const kayitOl = () => ogrenciKaydi ? ogrenciKaydiniTamamla() : ogretmenKaydiOlustur();
+
+  if (ogrenciKaydi && dogrulamaBekliyor) {
+    return (
+      <KeyboardAvoidingView
+        style={styles.kapsayici}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView contentContainerStyle={styles.icerik} keyboardShouldPersistTaps="handled">
+          <View style={styles.baslik}>
+            <Text style={styles.emoji}>✉️</Text>
+            <Text style={styles.baslikMetni}>E-posta Doğrulaması</Text>
+            <Text style={styles.altBaslik}>QR eşleşmesi daha sonra yapılacak</Text>
+          </View>
+          <View style={styles.form}>
+            <Text style={styles.soru}>E-posta adresinizi doğrulayın</Text>
+            <Text style={styles.epostaMetni}>{dogrulamaEpostasi}</Text>
+            <Text style={styles.dogrulamaAciklama}>
+              Firebase doğrulama bağlantısı gönderdi. E-postadaki bağlantıya basın; sonra bu ekrana dönüp “E-postamı doğruladım” düğmesine dokunun. Gelen kutusunu ve spam klasörünü kontrol edin.
+            </Text>
+            <TouchableOpacity style={styles.buton} onPress={dogrulamayiKontrolEt} disabled={yukleniyor}>
+              {yukleniyor ? <ActivityIndicator color="#fff" /> : <Text style={styles.butonMetni}>E-postamı doğruladım</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.ikincilButon} onPress={dogrulamaEpostasiniYenidenGonder} disabled={yukleniyor}>
+              <Text style={styles.ikincilButonMetni}>Doğrulama e-postasını yeniden gönder</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.girisLink} onPress={girisEkraninaDon} disabled={yukleniyor}>
+              <Text style={styles.girisVurgu}>Giriş ekranına dön</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -359,7 +495,7 @@ export default function KayitEkrani({ navigation, route }) {
                     autoCorrect={false}
                     editable={!yukleniyor}
                   />
-                  <Text style={styles.kucukAciklama}>Parolanız yazarken görünür; kayıt sırasında e-posta doğrulaması istenmez.</Text>
+                  <Text style={styles.kucukAciklama}>Parolanız yazarken görünür. Profiliniz e-posta doğrulandıktan sonra oluşturulur; QR eşleşmesi daha sonra yapılır.</Text>
                 </>
               )}
             </>
@@ -410,7 +546,7 @@ export default function KayitEkrani({ navigation, route }) {
               {yukleniyor ? (
                 <ActivityIndicator color="#fff" />
               ) : (
-                <Text style={styles.butonMetni}>{mevcutHesabiTamamla ? 'Profili Tamamla ✓' : 'Kayıt Ol ✓'}</Text>
+                <Text style={styles.butonMetni}>{mevcutHesabiTamamla ? 'Devam Et ✓' : 'Kayıt Ol ve Doğrula ✓'}</Text>
               )}
             </TouchableOpacity>
           )}
@@ -463,9 +599,12 @@ const styles = StyleSheet.create({
   epostaKilidi: { marginTop: 4, padding: 12, borderRadius: 10, backgroundColor: '#F9FBE7', borderWidth: 1, borderColor: '#C8E6C8' },
   epostaMetni: { fontSize: 16, color: '#1B5E20', fontWeight: '600' },
   kucukAciklama: { marginTop: 8, fontSize: 12, color: '#607D8B', lineHeight: 18 },
+  dogrulamaAciklama: { marginTop: 14, fontSize: 14, color: '#455A64', lineHeight: 21 },
   buton: { backgroundColor: '#2E7D32', borderRadius: 10, padding: 16, alignItems: 'center', marginTop: 24 },
   butonDevre: { backgroundColor: '#81C784' },
   butonMetni: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
+  ikincilButon: { borderWidth: 1, borderColor: '#2E7D32', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 12 },
+  ikincilButonMetni: { color: '#2E7D32', fontSize: 14, fontWeight: '600', textAlign: 'center' },
   geriLink: { marginTop: 12, alignItems: 'center' },
   geriMetni: { color: '#2E7D32', fontSize: 14 },
   girisLink: { marginTop: 16, alignItems: 'center' },

@@ -22,7 +22,7 @@ if (!profile.exists()) {
   Alert.alert('Mevcut hesabı tamamlama', 'Bu e-posta adresiyle bir giriş hesabınız var ancak profil tamamlanmamış. Yeni hesap açılmayacak. Hesap türünüzü seçerek mevcut hesabınızı tamamlayın.', [
     { text: 'Vazgeç', style: 'cancel', onPress: async () => { await signOut(auth); } },
     { text: 'Öğretmen', onPress: () => navigation.replace('Kayit', { rol: 'ogretmen', devamEt: true, eposta: credential.user.email || e }) },
-    { text: 'Öğrenci', onPress: () => navigation.replace('Kayit', { rol: 'ogrenci', devamEt: true, eposta: credential.user.email || e }) },
+    { text: 'Öğrenci', onPress: () => navigation.replace('Kayit', { rol: 'ogrenci', devamEt: true, eposta: credential.user.email || e, adSoyad: credential.user.displayName || '' }) },
   ]);
   return;
 }
